@@ -13,11 +13,13 @@
 # M7：CF IP 兜底（根治 ECH/QUIC 绕开域名分流）。手机浏览器 DoH+ECH 时 sing-box 嗅不到
 #   域名，domain 规则全盲 → 落 final 轮换组撞 CF 挑战节点。shunt 段 ip_list 与 domain_list
 #   编译进同一条 route 规则（sing-box 字段间 OR），嗅不到域时按 ip_cidr 兜底命中绑定组。
-#   站点域名解析落在 Cloudflare 官方网段才启用；探测失败(DoH 不可达)保持现状不清空；
-#   多槽同 CF 只给首槽写网段（route 规则先到先得）；网段串为换行分隔（上游按 \r\n 切分）；
+#   M7.2：兜底只写"站点域名 DoH 实解析出、且属 Cloudflare 官方网段"的具体 IP
+#   （v4 加 /32、v6 加 /128，每轮刷新去重排序），不再写全量官方网段——全量网段会把
+#   其它同为 CF 托管的站一并拖进绑定节点（12-25 marco.pilipala9919.com 误伤实锤）。
+#   DoH 全失败(无从判定)时保持已挂列表不清空（防抖动）；解析成功但无 CF IP=站点不在 CF，撤段；
+#   多槽同 CF 只给首槽写（route 规则先到先得）；IP 串为换行分隔（上游按 \r\n 切分）；
 #   route 规则内容变化（ip_list 增删/domain_list 变更/撤段）=结构性变更，热切(clash_api)
 #   只能改组选择、无法让新规则进运行配置，故置 STRUCTCHG 禁热切短路、强制走重启链。
-#   代价（有意为之）：CF 网段兜底会把"其它未命中规则的 CF 站流量"也绑到该槽节点。
 #   关某槽兜底：uci set pwmaster.<slot>.cf_fallback=0。
 . /usr/share/passwall2/utils.sh
 SP=/usr/share/pwmaster
@@ -34,11 +36,9 @@ if [ "$(date +%Y)" -lt 2026 ]; then sa done "系统时间未同步，未执行";
 if [ ! -s /tmp/pwmaster/probe.txt ]; then log "site: no ranking, skip"; sa done "无测速榜单，本轮跳过，可稍后重试"; exit 0; fi
 CAND=$(uci -q get pwmaster.main.site_cand); CAND=${CAND:-5}
 # CF 官方公布网段（https://www.cloudflare.com/ips-v4 / ips-v6，2026-12 实拉；官方更新频率低）
+# 仅用于"域名解析结果是否属 CF"的过滤（防 DNS 污染把非 CF IP 写进兜底），不再整体写入 ip_list
 CF4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
 CF6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
-CFALL="$CF4 $CF6"
-# 上游 ip_list/domain_list 均按换行切分（util_sing-box.lua string.gsub '[^\r\n]+'），写入必须是多行串
-CFN=$(printf '%s\n' $CFALL)
 SPort=$(uci -q get passwall2.@global[0].node_socks_port); SPort=${SPort:-1070}
 # busybox awk 无位移内建，用整除比较网络号；d=2^(32-m)
 cf4_hit() {
@@ -59,22 +59,27 @@ cf6_hit() {
 	esac
 	return 1
 }
-# cf_detect 域名 → 0=解析结果命中CF 1=确定不命中 2=无从判定(DoH失败)
-cf_detect() {
-	d=$1; any=0
-	for t in A AAAA; do
-		j=$(curl -m 8 -s -H 'accept: application/dns-json' -x "socks5h://127.0.0.1:$SPort" "https://1.1.1.1/dns-query?name=$d&type=$t" 2>/dev/null)
-		[ -n "$j" ] || continue
-		for ip in $(echo "$j" | grep -o '"data":"[0-9][0-9a-fA-F.:]*"' | sed 's/.*:"//;s/"//'); do
-			any=1
-			case "$ip" in
-				*:*) cf6_hit "$ip" && return 0 ;;
-				*)   cf4_hit "$ip" && return 0 ;;
-			esac
+# cf_ips <域名列表(空格分隔)> → 输出各域名 DoH(A+AAAA) 解析结果中属 CF 官方网段的 IP，
+#   v4 补 /32、v6 补 /128，去重排序、换行分隔。
+#   返回 0=至少一个域名的 DoH 查询成功（输出可为空=站点不在 CF，应撤段）；
+#   返回 2=全部查询失败（DoH 不可达），无从判定，调用方应保持现状。
+cf_ips() {
+	out=""; anyok=0
+	for d in $1; do
+		for t in A AAAA; do
+			j=$(curl -m 8 -s -H 'accept: application/dns-json' -x "socks5h://127.0.0.1:$SPort" "https://1.1.1.1/dns-query?name=$d&type=$t" 2>/dev/null)
+			[ -n "$j" ] || continue
+			anyok=1
+			for ip in $(echo "$j" | grep -o '"data":"[0-9][0-9a-fA-F.:]*"' | sed 's/.*:"//;s/"//'); do
+				case "$ip" in
+					*:*) cf6_hit "$ip" && out="$out $ip/128" ;;
+					*)   cf4_hit "$ip" && out="$out $ip/32" ;;
+				esac
+			done
 		done
 	done
-	[ $any = 1 ] && return 1
-	return 2
+	[ "$anyok" = 1 ] || return 2
+	printf '%s\n' $out | sed '/^$/d' | sort -u
 }
 # PW_SITE_FORCE=2 为 Web"立即应用站点绑定"按钮注入：等同 site_restart=1 但跳过顺延阈值
 SRST=${PW_SITE_FORCE:-$(uci -q get pwmaster.main.site_restart)}; SRST=${SRST:-0}
@@ -113,7 +118,7 @@ SUM=""
 FAIL=""
 KEEP=""
 HOTPENDING=""
-CF_TAKEN=""	# 本轮由哪个槽持有 CF 网段兜底（route 规则先到先得，只给首槽写）
+CF_TAKEN=""	# 本轮由哪个槽持有 CF 兜底 IP（route 规则先到先得，只给首槽写）
 STRUCTCHG=""	# route 规则结构性变化（ip_list 增删/domain_list 变更/撤段）：热切无法生效，必须走重启链
 # 反向清理：站点槽已被删除的，撤掉其残留分流与出口组（支持 Web 页自由增删槽位）
 for ps in $(uci show passwall2 2>/dev/null | sed -n "s/^passwall2\.\(pwsite_[^.]*\)=.*/\1/p" | tr -d "'"); do
@@ -160,6 +165,21 @@ for slot in $(uci show pwmaster 2>/dev/null | tr -d "'" | sed -n 's/^pwmaster\.\
 			done
 		fi
 	fi
+	# M7.2：CF IP 兜底计算提前到选路前——兜底列表刷新不应受"本轮是否找到可达节点"牵制，
+	# 否则站点被 CF 封锁期间（正是最需纠错时）误伤的全量网段永远撤不掉（12-25 marco 教训）
+	cfsw=$(uci -q get pwmaster.$slot.cf_fallback); cfsw=${cfsw:-1}
+	ipl_cur=$(uci -q get passwall2.$ps.ip_list)
+	old_dl=$(uci -q get passwall2.$ps.domain_list)
+	want_cf=""
+	if [ -z "$CF_TAKEN" ] && [ "$cfsw" = 1 ]; then
+		domlist=$(echo "$doms" | tr ',;' '\n\n' | sed 's/^[.[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' | tr '\n' ' ')
+		want_cf=$(cf_ips "$domlist"); rcf=$?
+		if [ "$rcf" = 2 ] && [ -n "$ipl_cur" ]; then
+			want_cf="$ipl_cur"; CF_TAKEN=$slot	# DoH 无从判定：保持已挂 IP，不清空（防抖动引发重启churn）
+		elif [ -n "$want_cf" ]; then
+			CF_TAKEN=$slot
+		fi
+	fi
 	target=""
 	if [ -n "$fixed" ] && verify "$fixed" "$firstdom"; then
 		target=$fixed	# 用户指定节点最高优先（改绑即换，可达就绑它）
@@ -182,6 +202,13 @@ for slot in $(uci show pwmaster 2>/dev/null | tr -d "'" | sed -n 's/^pwmaster\.\
 		old=${cur:-无绑}
 		onm=$(uci -q get passwall2.$old.remarks 2>/dev/null); [ -n "$onm" ] || onm=$old
 		KEEP="$KEEP $slot→$onm"
+		# M7.2：绑定失败也照常刷新 CF 兜底列表——误伤面纠错不能等站点恢复
+		if [ "$ipl_cur" != "$want_cf" ] && uci -q get passwall2.$ps >/dev/null; then
+			if [ -n "$want_cf" ]; then uci -q set passwall2.$ps.ip_list="$want_cf"
+			else uci -q delete passwall2.$ps.ip_list >/dev/null 2>&1; fi
+			changed=1; STRUCTCHG=1
+			log "site $slot: cf fallback refreshed despite site unreachable"
+		fi
 		continue
 	fi
 	# 指定节点绑定成功→登记剥前缀备注名，供下次订阅洗牌后按名迁移；立即 commit pwmaster
@@ -193,22 +220,6 @@ for slot in $(uci show pwmaster 2>/dev/null | tr -d "'" | sed -n 's/^pwmaster\.\
 	fi
 	# 组会员=榜单全部+指定+现绑+目标（去重保序），保证 API 可切集合覆盖后续候选
 	members=$(echo "$order $fixed $cur $target" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')
-	# M7：CF 网段兜底计算（target 已确认可达才算；候选全挂的槽本轮不动其 ip_list）
-	cfsw=$(uci -q get pwmaster.$slot.cf_fallback); cfsw=${cfsw:-1}
-	ipl_cur=$(uci -q get passwall2.$ps.ip_list)
-	old_dl=$(uci -q get passwall2.$ps.domain_list)
-	want_cf=""
-	if [ -z "$CF_TAKEN" ] && [ "$cfsw" = 1 ]; then
-		if [ "$ipl_cur" = "$CFN" ]; then
-			want_cf="$CFN"; CF_TAKEN=$slot	# 已持有网段：短路，不再每轮跑 DoH 探测
-		else
-			cf_detect "$firstdom"; rcf=$?
-			if [ "$rcf" = 0 ]; then want_cf="$CFN"; CF_TAKEN=$slot
-			elif [ "$rcf" = 2 ] && [ -n "$ipl_cur" ]; then
-				want_cf="$ipl_cur"; CF_TAKEN=$slot	# DoH 无从判定：保持已挂网段，不清空（防抖动引发重启churn）
-			fi
-		fi
-	fi
 	[ "$old_dl" != "$dl" ] && STRUCTCHG=1
 	[ "$ipl_cur" != "$want_cf" ] && STRUCTCHG=1
 	same=1
@@ -232,7 +243,7 @@ for slot in $(uci show pwmaster 2>/dev/null | tr -d "'" | sed -n 's/^pwmaster\.\
 	grp=$(uci -q get passwall2.rulenode.shunt_group); grp=${grp%% *}
 	uci set passwall2.$ps.group="${grp:-CN}"
 	uci set passwall2.$ps.domain_list="$dl"
-	# M7：ip_list 与 domain_list 编译进同一条 route 规则（字段间 OR）：ECH 嗅不到域名时按 CF 网段兜底
+	# M7：ip_list 与 domain_list 编译进同一条 route 规则（字段间 OR）：ECH 嗅不到域名时按 CF 实解析 IP 兜底
 	if [ -n "$want_cf" ]; then uci set passwall2.$ps.ip_list="$want_cf"
 	else uci -q delete passwall2.$ps.ip_list >/dev/null 2>&1; fi
 	# M6：出口经 selector 组间接（rulenode 固定指组名，换绑=改 selector_default）

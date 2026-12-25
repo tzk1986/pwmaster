@@ -87,14 +87,15 @@ o.placeholder = "例：www.example.com,example.org"
 o = s2:option(Value, "node", "指定节点")
 o.rmempty = true
 o.placeholder = "不选=自动择优"
--- M7 CF 网段兜底开关：域名解析落在 Cloudflare 网段时，该分流规则追加 CF 官方网段（ip_list），
--- 防止手机浏览器 DoH/ECH+QUIC 场景 sing-box 嗅不到域名而绕开站点分流。取消=该槽不写网段
+-- M7.2 CF IP 兜底开关：域名解析落在 Cloudflare 网段时，该分流规则追加站点<b>实际解析到的 CF IP</b>
+-- （非全量官方网段，避免误伤其它 CF 站），防止手机浏览器 DoH/ECH+QUIC 场景 sing-box
+-- 嗅不到域名而绕开站点分流。取消=该槽不写兜底 IP
 -- 注意：此处必须用独立变量，勿复用 o——下方枚举循环的 o:value() 属"指定节点"Value 选项，
 -- Flag 无 value 方法，复用 o 会在页面渲染时 nil 报错整页 500（12-25 实发教训）
-ocf = s2:option(Flag, "cf_fallback", "CF 网段兜底（防 QUIC/ECH 绕过分流）")
+ocf = s2:option(Flag, "cf_fallback", "CF IP 兜底（防 QUIC/ECH 绕过分流）")
 ocf.default = "1"
 ocf.rmempty = false
-ocf.description = "站点域名解析结果命中 Cloudflare 官方网段时自动启用：加密 QUIC 图片流量即使嗅不到域名也按目标 IP 走本槽绑定节点。多站点同时命中时仅首个槽生效（避免规则重复）。一般无需关闭。"
+ocf.description = "站点域名解析结果命中 Cloudflare 网段时自动启用：每轮把站点域名实际解析到的 CF IP 写入分流规则（v4/v6，随解析刷新），加密 QUIC 图片流量即使嗅不到域名也按目标 IP 走本槽绑定节点。只写实解析 IP，不会把其它 Cloudflare 站一起拖进来。多站点同时命中时仅首个槽生效。一般无需关闭。"
 -- 枚举 passwall2 全部真实节点（排除 _direct 等伪节点与自动组）。
 -- 当前自动组(pwautog urltest_node)成员置顶为"[TOP30 入选]"，其余按订阅组排序；
 -- 纯显示层分组，不改节点数据，订阅组永不破坏
