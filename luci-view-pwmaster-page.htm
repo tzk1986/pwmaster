@@ -1,0 +1,24 @@
+<%+header%>
+<style>
+.pwm h3{margin:4px 0 12px}
+.pwm table{border-collapse:collapse;margin:8px 0}
+.pwm td,.pwm th{border:1px solid #ddd;padding:4px 10px;text-align:left}
+.pwm pre{background:#fff;border:1px solid #ddd;padding:8px;overflow:auto;font-size:12px}
+.pwm .k{color:#888}
+</style>
+<div class="pwm">
+<h3>pwmaster · <%=title%></h3>
+<%=body%>
+</div>
+<script>
+function postact(d){
+ if(!confirm("确认执行 " + d.op + "？")) return;
+ var f=[]; for(var k in d) f.push(k+"="+encodeURIComponent(d[k]));
+ var u = window.location.pathname.replace(/\/(status|log|snap)$/,"/act");
+ fetch(u,{method:"POST",body:f.join("&"),headers:{"Content-Type":"application/x-www-form-urlencoded"}})
+ .then(function(r){return r.json()})
+ .then(function(j){ alert(j.ok ? ("完成：" + (j.out||"ok")) : ("失败：" + (j.err||"unknown"))); location.reload(); })
+ .catch(function(e){ alert("请求失败 " + e); });
+}
+</script>
+<%+footer%>

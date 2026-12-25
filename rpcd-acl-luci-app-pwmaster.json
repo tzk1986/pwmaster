@@ -1,0 +1,11 @@
+{
+	"luci-app-pwmaster": {
+		"description": "LuCI support for pwmaster",
+		"read": {
+			"uci": [ "pwmaster", "passwall2" ]
+		},
+		"write": {
+			"uci": [ "pwmaster" ]
+		}
+	}
+}
