@@ -42,14 +42,6 @@ config main 'main'
 config site 'site1'
 	option enabled '0'
 	option domains ''
-
-config site 'site2'
-	option enabled '0'
-	option domains ''
-
-config site 'site3'
-	option enabled '0'
-	option domains ''
 EOF
 # M3 迁移：老配置补缺失键（bark_key 留空=通知关闭）
 uci -q get pwmaster.main.conn_max >/dev/null || uci set pwmaster.main.conn_max='25'
@@ -62,9 +54,8 @@ uci -q get pwmaster.main.decide_times >/dev/null || uci set pwmaster.main.decide
 uci -q get pwmaster.main.force_apply >/dev/null || uci set pwmaster.main.force_apply='0'
 # M7.1 迁移：CF 状态探针域可配（老配置补默认；若关心特定图床站，改成其域名）
 uci -q get pwmaster.main.cf_hosts >/dev/null || uci set pwmaster.main.cf_hosts='www.cloudflare.com one.one.one.one'
-for sc in site1 site2 site3; do
-	uci -q get pwmaster.$sc >/dev/null || { uci set pwmaster.$sc=site; uci set pwmaster.$sc.enabled='0'; uci set pwmaster.$sc.domains=''; }
-done
+# M7.3：不再预建 site2/site3（槽可自由增删，多余占位在页面上徒增噪音）；老配置已有的一律不动
+uci -q get pwmaster.site1 >/dev/null || { uci set pwmaster.site1=site; uci set pwmaster.site1.enabled='0'; uci set pwmaster.site1.domains=''; }
 uci commit pwmaster
 # M3 迁移：清掉历史 #pwmaster cron（含旧版 watch/decide 行），仅剩订阅 1 条；
 # decide 改由 watchd tick 按页面 decide_times 调度（M5）
