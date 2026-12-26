@@ -143,7 +143,24 @@ _watch)
 	ok=1
 	pgrep -f 'bin/[s]ing-box run' >/dev/null || ok=0	# 带 run：只认服务实例，别把上游 check 子进程当活体
 	netstat -ltn 2>/dev/null | grep -q ':1070 ' || ok=0
-	[ $ok = 1 ] && exit 0
+	if [ $ok = 1 ]; then
+		# M9-A 保鲜兜底：隧道活着时每轮顺带测 gstatic 全链路延迟；连续 5 轮(≈5min)
+		# >3s=当前选路劣化，提前触发一轮 decide（主锁忙则放弃，不占 watch 锁、不加熔断）
+		[ "$(uci -q get pwmaster.main.enabled)" = 1 ] || exit 0
+		p=$(uci -q get passwall2.@global[0].node_socks_port); p=${p:-1070}
+		l=$(curl -m 5 -s -o /dev/null -w '%{time_total}' -x socks5h://127.0.0.1:$p https://www.gstatic.com/generate_204 2>/dev/null)
+		ms=$(awk -v t="${l:-9}" 'BEGIN{printf "%d", t*1000}'); ms=${ms:-99999}
+		n=$(cat /tmp/pwmaster/lat.n 2>/dev/null); n=${n:-0}
+		if [ "$ms" -gt 3000 ]; then n=$((n+1)); else n=0; fi
+		echo $n > /tmp/pwmaster/lat.n
+		if [ $n -ge 5 ] && [ ! -f /etc/pwmaster/frozen ]; then
+			echo 0 > /tmp/pwmaster/lat.n
+			log "watch: latency ${ms}ms x5 > 3000, early decide"
+			notify "保鲜：隧道延迟持续偏高(${ms}ms)，已提前触发一轮优化"
+			flock -n /var/lock/pwmaster.lock -c "sh $SP/pwmaster.sh _decide" >/dev/null 2>&1 &
+		fi
+		exit 0
+	fi
 	# 掉线≠故障：restart.sh 的 stop→等2001清零→start 窗口合法长达~2分钟，
 	# 期间 watch 若照常计数重启会形成多实例叠罗汉互相踩踏（12-25 实锤）。
 	# 180s 冷却内有重启痕迹（时间戳/siteapply 在跑）一律静默等待
@@ -195,7 +212,15 @@ _decide)
 	fi
 	sh $SP/snapshot.sh save pre-decide >/dev/null || { log "snapshot fail, abort"; exit 1; }
 	if sh /tmp/pwmaster/apply-gen.sh; then uci commit passwall2 && log "uci applied"
-	else uci -q revert passwall2; log "apply-gen fail, reverted staged"; fi
+	else uci -q revert passwall2; rm -f /tmp/pwmaster/changed.flag; log "apply-gen fail, reverted staged"; fi
+	# M9-A：decision.lua 判组稳定(churn<门槛且top3未剧变)→apply-gen 只刷备注未动
+	# urltest_node，跳过重启链（无瞬断，连接顺延阈值不适用）；实时性由组内 urltest 兜底
+	if [ "$(cat /tmp/pwmaster/changed.flag 2>/dev/null)" = 0 ]; then
+		rm -f /tmp/pwmaster/failcnt
+		log "decide: members stable, remarks refreshed, no restart"
+		sh $SP/site.sh
+		exit 0
+	fi
 	sh $SP/restart.sh
 	rrc=$?
 	# M9-B0：实例 35s 没起来=新配置被 sing-box check 拒，探活无意义直接进回滚链

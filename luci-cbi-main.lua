@@ -36,6 +36,10 @@ o = s:option(Value, "top_n", "入组成员上限", "榜单前 N 个写入自动�
 o.datatype = "and(uinteger,min(1),max(200))"
 o.default = "30"
 
+o = s:option(Value, "member_churn", "组稳定门槛（%）", "全自动接管时新榜单与现行自动组的差异比例低于此值且前三名未剧变，则只刷新备注、不改组不重启隧道（名单实时性由组内 urltest 3 分钟自测兜底）。设 0=每轮必回写必重启。")
+o.datatype = "uinteger"
+o.default = "15"
+
 o = s:option(Value, "probe_max", "单轮探测节点上限", "一轮最多测多少个节点。")
 o.datatype = "uinteger"
 o.default = "120"
