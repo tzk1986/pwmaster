@@ -1,5 +1,5 @@
 #!/bin/sh
-# pwmaster 主入口：sub | probe | decide | site | siteapply | watchcycle|watch | health | thaw
+# pwmaster 主入口：sub | subfull | probe | decide | site | siteapply | watchcycle|watch | health | thaw
 SP=/usr/share/pwmaster
 . $SP/common.sh	# log / notify（共享实现）
 
@@ -39,7 +39,7 @@ health() {
 freeze() { touch /etc/pwmaster/frozen; log "FROZEN: $1"; notify "已冻结熔断：$1"; }
 
 case "$1" in
-sub|probe|decide|site)
+sub|subfull|probe|decide|site)
 	guard "$1"
 	flock -n /var/lock/pwmaster.lock -c "PW_MANUAL=${PW_MANUAL:-} sh $SP/pwmaster.sh _$1" \
 		|| log "skip $1: another task holds the lock"
@@ -72,6 +72,13 @@ watchcycle|watch)
 	;;
 health) health && echo UP || echo DOWN ;;
 thaw) rm -f /etc/pwmaster/frozen /tmp/pwmaster/failcnt; log "unfrozen by user"; notify "已解冻，恢复自动运行" ;;
+_subfull)
+	# 快照页"更新订阅并测速回写"按钮：sub→decide 一把锁内连跑（原两按钮分点会撞
+	# flock -n skip，12-26 实例）。sub 节点无变化则其尾链自然不跑，decide 仍照跑一轮
+	# 刷榜单+回写——榜单新鲜正是用户点此按钮的目的
+	sh $SP/pwmaster.sh _sub; log "subfull: sub done (rc=$?), chained decide"
+	sh $SP/pwmaster.sh _decide
+	;;
 _sub)
 	# 订阅会重排节点 ID：凡按 ID 持久化的引用（pwsel_ 组成员/selector_default 等）
 	# 会集体悬空、站点分流静默失效（12-25 实锤）。sub 前后比对节段 ID 集合，
@@ -208,5 +215,5 @@ _decide)
 	fi
 	sh $SP/site.sh
 	;;
-*) echo "usage: pwmaster.sh sub|probe|decide|site|siteapply|watchcycle|watch|health|thaw" >&2 ;;
+*) echo "usage: pwmaster.sh sub|subfull|probe|decide|site|siteapply|watchcycle|watch|health|thaw" >&2 ;;
 esac

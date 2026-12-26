@@ -65,7 +65,7 @@ function page_status()
 	-- 冻结只停自动动作，手动按钮不受限（代码核实）；提示正确自救顺序，防"先解冻→秒再冻"
 	local frozen = nixio.fs.access("/etc/pwmaster/frozen") and
 		("<b style='color:red'>已冻结</b><span class='k'>（仅停自动动作，快照页手动按钮仍可点；节点全挂时按" ..
-		"更新订阅→立即测速回写→确认隧道UP后再点解冻恢复 的顺序自救；" ..
+		"更新订阅并测速回写→确认隧道UP后再点解冻恢复 的顺序自救；" ..
 		"隧道还没拉起就先解冻，本小时重启计数已超，watchd 会立刻再熔断）</span>") or "正常"
 	row("熔断状态", frozen)
 	-- 订阅概览：增删改去 PassWall2 订阅页（单一数据源）；pwmaster 每日 sub 与探测自动覆盖全部订阅
@@ -165,12 +165,13 @@ function page_snap()
 		end
 	end
 	body[#body+1] = "</table>"
-	body[#body+1] = "<p><button class='btn cbi-button cbi-button-action' onclick=\"postact({op:'decide'})\">立即测速并回写（后台）</button>" ..
+	body[#body+1] = "<p><button class='btn cbi-button cbi-button-action' onclick=\"postact({op:'subfull'})\">更新订阅并测速回写（后台）</button>" ..
+		"<button class='btn cbi-button cbi-button-action' onclick=\"postact({op:'decide'})\">立即测速并回写（后台）</button>" ..
 		"<button class='btn cbi-button cbi-button-action' onclick=\"postact({op:'siteapply'})\">立即应用站点绑定</button>" ..
 		"<button class='btn cbi-button' onclick=\"postact({op:'sub'})\">立即更新订阅（后台）</button>" ..
 		"<button class='btn cbi-button cbi-button-negative' onclick=\"postact({op:'freeze'})\">冻结熔断</button>" ..
 		"<button class='btn cbi-button' onclick=\"postact({op:'unfreeze'})\">解冻恢复</button></p>" ..
-		"<p class='k'>回滚会恢复 PassWall2 配置并重启隧道（约10秒瞬断），并自动补一轮测速回写（约10分钟）——若该快照早于最近一次订阅更新，回滚带回的旧节点ID会失效，靠这轮重建恢复。冻结=停止一切自动动作（探测调度/看护拉起），本页手动按钮不受限；解冻后自动动作恢复——先让隧道UP再解冻，否则本小时重启计数已超会立刻再熔断。<br/>" ..
+		"<p class='k'>“更新订阅并测速回写”=订阅→（节点有变则重建站点组）→测速→榜单→回写一条龙，跑完设置页“最近榜单”即最新；原两按钮保留单点功能，但前后脚分点会因任务锁互斥跳过后点的（想订阅后紧接测速请用本合并按钮）。回滚会恢复 PassWall2 配置并重启隧道（约10秒瞬断），并自动补一轮测速回写（约10分钟）——若该快照早于最近一次订阅更新，回滚带回的旧节点ID会失效，靠这轮重建恢复。冻结=停止一切自动动作（探测调度/看护拉起），本页手动按钮不受限；解冻后自动动作恢复——先让隧道UP再解冻，否则本小时重启计数已超会立刻再熔断。<br/>" ..
 		"“立即应用站点绑定”=马上按你在设置页改的指定节点应用绑出口并重启隧道生效（快照+探活回滚保护），不必等下个探测时间。</p>"
 	page("快照", table.concat(body))
 end
@@ -200,6 +201,9 @@ function act()
 	elseif op == "decide" then
 		luci.util.exec("nohup env PW_MANUAL=1 sh /usr/share/pwmaster/pwmaster.sh decide >/dev/null 2>&1 &")
 		http.write('{"ok":true,"out":"decide started (约10分钟，见日志)"}')
+	elseif op == "subfull" then
+		luci.util.exec("nohup env PW_MANUAL=1 sh /usr/share/pwmaster/pwmaster.sh subfull >/dev/null 2>&1 &")
+		http.write('{"ok":true,"out":"更新订阅→测速回写 链已启动（约6-12分钟，跑完榜单自动刷新，见日志）"}')
 	elseif op == "sub" then
 		luci.util.exec("nohup env PW_MANUAL=1 sh /usr/share/pwmaster/pwmaster.sh sub >/dev/null 2>&1 &")
 		http.write('{"ok":true,"out":"订阅更新已启动（约1分钟，见日志）"}')

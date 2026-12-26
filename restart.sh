@@ -14,10 +14,34 @@ for l in /proc/self/fd/*; do
 	esac
 done
 exec 9>"$L"
-flock -w 90 9 || { log "restart: lock busy 90s, skip"; exit 1; }
+# 等待窗口 180s：须盖住"合并冷却(≤60s)+stop→等2001清零→start(约2min)"全程，
+# 否则并发重启请求 lock busy 被 skip、目标绑定不落隧道
+flock -w 180 9 || { log "restart: lock busy 180s, skip"; exit 1; }
+# 重启合并冷却：距上次重启不足 60s 且隧道当前可达，才补足等待再执行（decide 收尾
+# 站点步/siteapply 多触发源撞在一起时不叠加瞬断；等待期间若期望绑定又变了，本次仍按
+# 最新配置重启，不丢失。12-26 三链对撞的根治）。隧道已 DOWN 属急需重启——典型如换绑
+# 探活失败的回滚链第二次 restart——跳过冷却立即执行，不拉长断网窗口。
+prev=$(cat /tmp/pwmaster/restart.at 2>/dev/null)
+now=$(date +%s)
+if [ -n "$prev" ]; then
+	gap=$((now - prev))
+	[ $gap -lt 0 ] && gap=0
+	if [ $gap -lt 60 ]; then
+		p=$(uci -q get passwall2.@global[0].node_socks_port); p=${p:-1070}
+		h=$(curl -m 5 -s -o /dev/null -w '%{http_code}' -x socks5h://127.0.0.1:$p https://www.gstatic.com/generate_204 2>/dev/null)
+		if [ "$h" = 204 ] || [ "$h" = 200 ]; then
+			w=$((60 - gap))
+			log "restart: merged with last restart, wait ${w}s"
+			sleep $w
+			now=$((now + w))
+		else
+			log "restart: tunnel down (probe=$h), skip merge"
+		fi
+	fi
+fi
 # 重启起点时间戳：_watch 据此识别"重启进行中"，不再把 stop→等待窗口里的掉线
 # 误判为故障叠加 restart（12-25 10:55 双实例互相踩踏的根治锚点）
-echo "$(date +%s)" > /tmp/pwmaster/restart.at
+echo "$now" > /tmp/pwmaster/restart.at
 down() {
 	pgrep -f 'bin/[s]ing-box' >/dev/null && return 0
 	# 真根因：2001 上的 TIME_WAIT 残留套接字也会让 sing-box bind 报 address already
