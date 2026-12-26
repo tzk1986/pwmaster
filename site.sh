@@ -313,10 +313,22 @@ if [ "$changed" = 1 ]; then
 		sa running "绑定已写入，正在重启隧道…"
 		sh $SP/snapshot.sh save pre-site >/dev/null || { log "site: snapshot fail, no restart"; sa done "快照失败，未重启隧道（绑定随下次重启/订阅生效）"; exit 1; }
 		sh $SP/restart.sh
-		sleep 6
-		hc=$(curl -m 10 -s -o /dev/null -w '%{http_code}' -x socks5h://127.0.0.1:1070 https://www.gstatic.com/generate_204)
+		rrc=$?
+		hc=000
+		# M9-B0：rc=2 实例根本没起=新配置被 check 拒，直接回滚不探活；实例活着
+		# 则改循环探活（6×8s，通了即断）——旧版 sleep 6 单发 10s 对建流慢必误判
+		if [ "$rrc" != 2 ]; then
+			i=0
+			while [ $i -lt 6 ]; do
+				hc=$(curl -m 8 -s -o /dev/null -w '%{http_code}' -x socks5h://127.0.0.1:1070 https://www.gstatic.com/generate_204)
+				[ "$hc" = 204 ] || [ "$hc" = 200 ] && break
+				i=$((i+1)); sleep 8
+			done
+		else
+			log "site: config rejected (instance not started), skip health"
+		fi
 		if [ "$hc" != 204 ] && [ "$hc" != 200 ]; then
-			log "site: health $hc after restart, rollback"
+			log "site: health $hc after restart (rc=$rrc), rollback"
 			sh $SP/snapshot.sh restore pre-site >/dev/null
 			sh $SP/restart.sh
 			sa done "隧道重启后探活失败，已回滚原配置"

@@ -26,12 +26,14 @@ guard() {
 }
 
 health() {
+	# M9-B0 窗口加宽：12-26 观察点——restart 已确保实例活着才返回，但 sing-box
+	# 起后到隧道建流可能 >42s，旧窗存在"能通却误判 fail"的误杀空间
 	p=$(uci -q get passwall2.@global[0].node_socks_port); p=${p:-1070}
 	i=0
 	while [ $i -lt 3 ]; do
-		c=$(curl -m 6 -o /dev/null -s -x socks5h://127.0.0.1:$p -w '%{http_code}' https://www.gstatic.com/generate_204 2>/dev/null)
+		c=$(curl -m 8 -o /dev/null -s -x socks5h://127.0.0.1:$p -w '%{http_code}' https://www.gstatic.com/generate_204 2>/dev/null)
 		[ "$c" = 204 ] && return 0
-		i=$((i+1)); sleep 8
+		i=$((i+1)); sleep 10
 	done
 	return 1
 }
@@ -137,7 +139,7 @@ _watch)
 	# 用户手动关闭 PassWall2 全局开关时不得拉起（否则与用户意愿打架+误计熔断）
 	[ "$(uci -q get passwall2.@global[0].enabled)" = 1 ] || exit 0
 	ok=1
-	pgrep -f 'bin/[s]ing-box' >/dev/null || ok=0
+	pgrep -f 'bin/[s]ing-box run' >/dev/null || ok=0	# 带 run：只认服务实例，别把上游 check 子进程当活体
 	netstat -ltn 2>/dev/null | grep -q ':1070 ' || ok=0
 	[ $ok = 1 ] && exit 0
 	# 掉线≠故障：restart.sh 的 stop→等2001清零→start 窗口合法长达~2分钟，
@@ -193,14 +195,24 @@ _decide)
 	if sh /tmp/pwmaster/apply-gen.sh; then uci commit passwall2 && log "uci applied"
 	else uci -q revert passwall2; log "apply-gen fail, reverted staged"; fi
 	sh $SP/restart.sh
-	sleep 6
-	if health; then
+	rrc=$?
+	# M9-B0：实例 35s 没起来=新配置被 sing-box check 拒，探活无意义直接进回滚链
+	# （旧版 if/elif 写法让 rc=2 分支只记日志就溜出链条——12-26 实弹揪出，勿再犯）
+	if [ "$rrc" = 2 ]; then
+		log "decide: config rejected (instance not started), skip health"
+		hfail=1
+	else
+		hfail=0
+		sleep 10
+		health || hfail=1
+	fi
+	if [ "$hfail" = 0 ]; then
 		log "decide ok, health pass"; rm -f /tmp/pwmaster/failcnt
 	elif [ "$(uci -q get pwmaster.main.auto_rollback)" != 0 ]; then
 		log "health fail -> rollback latest snapshot"
 		sh $SP/snapshot.sh rollback
 		sh $SP/restart.sh
-		sleep 6
+		sleep 10
 		if health; then
 			log "rollback ok"; notify "回写探活失败，已自动回滚到上一快照"
 		else

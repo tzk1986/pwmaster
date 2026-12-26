@@ -43,7 +43,7 @@ fi
 # 误判为故障叠加 restart（12-25 10:55 双实例互相踩踏的根治锚点）
 echo "$now" > /tmp/pwmaster/restart.at
 down() {
-	pgrep -f 'bin/[s]ing-box' >/dev/null && return 0
+	pgrep -f 'bin/[s]ing-box run' >/dev/null && return 0
 	# 真根因：2001 上的 TIME_WAIT 残留套接字也会让 sing-box bind 报 address already
 	# in use（其 redirect inbound 未设 SO_REUSEADDR），必须等它自然过期（约60s）
 	netstat -tan 2>/dev/null | grep -q ':2001 ' && return 0
@@ -60,9 +60,25 @@ while down; do
 	i=$((i+1)); sleep 1
 done
 if down; then
-	busybox pgrep -f 'bin/[s]ing-box' 2>/dev/null | xargs -r kill -9 2>/dev/null
+	busybox pgrep -f 'bin/[s]ing-box run' 2>/dev/null | xargs -r kill -9 2>/dev/null
 	sleep 1
 	log "restart: stale sing-box/2001 lingered, force-killed"
 fi
 /etc/init.d/passwall2 start >/dev/null 2>&1
+# M9-B0 启动分类：passwall2 上游对每份配置先跑 `sing-box check`、不过则根本不 run，
+# 故"坏配置"的外在表现=start 后 35s 内实例始终不存在。此时回 rc=2 让调用方跳过
+# 探活盲等直接回滚（旧配置此前在跑=必过 check，回滚必然拉得起），把断网损失
+# 从 ~100s（42s health+回滚+等待）压到 ~35s；实例活着才值得花 health 窗口测节点质量
+# 注意：探测模式必须带 " run"——上游启动链里的 `sing-box check -c` 子进程命令行同样含
+# bin/sing-box，只写 bin/[s]ing-box 会把 check 误判成实例已起（12-26 坏配置实弹实锤）
+i=0
+while [ $i -lt 35 ]; do
+	pgrep -f 'bin/[s]ing-box run' >/dev/null && break
+	i=$((i+1)); sleep 1
+done
+if ! pgrep -f 'bin/[s]ing-box run' >/dev/null; then
+	log "restart: sing-box not started in 35s (config rejected by check?)"
+	exit 2
+fi
+exit 0
 )
