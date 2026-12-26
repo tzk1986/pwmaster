@@ -40,6 +40,10 @@ o = s:option(Value, "probe_max", "单轮探测节点上限", "一轮最多测多
 o.datatype = "uinteger"
 o.default = "120"
 
+o = s:option(Value, "probe_ttl", "增量探测缓存时效（小时）", "订阅换血后的联动重建只测缓存过期节点：实体指纹命中且未过期直接沿用分数，只真测新增/过期节点。0=禁用增量（每轮全量）。死节点固定最快 6 小时复测；每日定时 decide 始终全量，是缓存失真的最终校准。")
+o.datatype = "uinteger"
+o.default = "48"
+
 o = s:option(Value, "cf_cap", "图床探测日配额", "每天最多探测图床 CF 状态次数，防流量限制。")
 o.datatype = "uinteger"
 o.default = "20"

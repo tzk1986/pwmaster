@@ -90,7 +90,9 @@ _sub)
 	log "sub done"
 	[ "$(uci show passwall2 2>/dev/null | sed -n "s/^passwall2\.\([^.]*\)=nodes$/\1/p" | sort | sha256sum)" = "$ids" ] && exit 0
 	log "sub: node ids churned, rebuild probe+site"
-	flock /var/lock/pwmaster-probe.lock -c "sh $SP/probe.sh" || { log "sub: probe fail, defer to next decide"; exit 0; }
+	# M9-C：增量探测——实体指纹(md5(proto|transport|addr|port|uuid))命中未过期缓存直接
+	# 沿用分数，订阅换血后只真测新增/过期节点，全量风暴→几十秒；每日定时 decide 仍全量校准
+	flock /var/lock/pwmaster-probe.lock -c "sh $SP/probe.sh /tmp/pwmaster/probe.txt --inc" || { log "sub: probe fail, defer to next decide"; exit 0; }
 	sh $SP/cfprobe.sh
 	# 顶层已持主锁，此处直接调 site；PW_SITE_FORCE=2=悬空组必重建且走重启链生效
 	PW_SITE_FORCE=2 sh $SP/site.sh
